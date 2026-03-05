@@ -1,0 +1,10 @@
+POST http://localhost:3000/
+Content-Type: application/json
+
+{
+  "task": "Dogesh bhai",
+  "start_time": "2025-01-1 11:54:30",
+  "end_time": "2025-01-1 12:19:30"
+}
+
+
