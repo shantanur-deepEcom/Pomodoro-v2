@@ -11,8 +11,6 @@ const pomodoroTree = createXStateTreeMachine(pomodoroMachine, {
     return {
       time: ctx.time,
       isCompleted: inState("completed"),
-
-      // ✅ new: list + filters (from machine context)
       filters: ctx.filters,
       tasks: ctx.tasks,
       loading: ctx.loading,

@@ -1,4 +1,4 @@
-import { assign, setup, fromPromise, fromCallback } from "xstate";
+import { assign, setup, fromPromise, fromObservable } from "xstate";
 import axios from "axios";
 import { readFiltersFromUrl, writeFiltersToUrl } from "../url";
 
@@ -15,14 +15,12 @@ export type TaskRow = {
 };
 
 type PomodoroContext = {
-  time: number; // minutes
+  time: number;
   startTime: number | null;
   endTime: number | null;
 
-  // URL filters
   filters: { start: string; end: string };
 
-  // List data
   tasks: TaskRow[];
   loading: boolean;
   error: string | null;
@@ -45,9 +43,8 @@ const pomodoroMachine = setup({
 
   actors: {
     runTimer: fromPromise<void, { time: number }>(async ({ input }) => {
-      // ✅ use minutes properly; change to * 1000 for quick tests if you want
       await new Promise<void>((res) =>
-        setTimeout(res, Math.max(0, input.time) * 60 * 1000)
+        setTimeout(res, Math.max(0, input.time) * 60 * 10)
       );
     }),
 
@@ -61,24 +58,39 @@ const pomodoroMachine = setup({
     fetchTasks: fromPromise<TaskRow[], { start: string; end: string }>(
       async ({ input }) => {
         const params: Record<string, string> = {};
+
         if (input.start) params.start = input.start;
         if (input.end) params.end = input.end;
 
         const res = await axios.get("http://localhost:3000/tasks", { params });
+
         return res.data as TaskRow[];
       }
     ),
 
-    observeUrl: fromCallback(({ sendBack }) => {
-      const handler = () => {
-        const f = readFiltersFromUrl();
-        sendBack({ type: "URL_CHANGED", start: f.start, end: f.end });
+    observeUrl: fromObservable(() => {
+      return {
+        subscribe(observer) {
+          const emit = () => {
+            const params = new URLSearchParams(window.location.search);
+
+            observer.next({
+              start: params.get("start") ?? "",
+              end: params.get("end") ?? "",
+            });
+          };
+
+          emit();
+
+          window.addEventListener("popstate", emit);
+
+          return {
+            unsubscribe() {
+              window.removeEventListener("popstate", emit);
+            },
+          };
+        },
       };
-
-      window.addEventListener("popstate", handler);
-      handler(); // fire once on start
-
-      return () => window.removeEventListener("popstate", handler);
     }),
   },
 }).createMachine({
@@ -98,24 +110,52 @@ const pomodoroMachine = setup({
 
   states: {
     boot: {
-      invoke: { src: "observeUrl" },
+      invoke: {
+        src: "observeUrl",
+
+        onSnapshot: {
+          actions: ({ event, self }) => {
+            const output = event.snapshot.output;
+
+            if (!output) return;
+
+            const { start, end } = output;
+
+            self.send({
+              type: "URL_CHANGED",
+              start,
+              end,
+            });
+          },
+        },
+      },
+
       always: "listLoading",
     },
 
     listLoading: {
-      entry: assign({ loading: () => true, error: () => null }),
+      entry: assign({
+        loading: () => true,
+        error: () => null,
+      }),
+
       invoke: {
         src: "fetchTasks",
+
         input: ({ context }) => context.filters,
+
         onDone: {
           target: "idle",
+
           actions: assign({
             tasks: ({ event }) => event.output,
             loading: () => false,
           }),
         },
+
         onError: {
           target: "idle",
+
           actions: assign({
             loading: () => false,
             error: () => "Failed to load tasks",
@@ -128,6 +168,7 @@ const pomodoroMachine = setup({
       on: {
         START: {
           target: "running",
+
           actions: assign({
             startTime: () => Date.now(),
             endTime: () => null,
@@ -147,22 +188,33 @@ const pomodoroMachine = setup({
           }),
         },
 
-        // ✅ User sets filters -> update URL -> fetch list
         SET_FILTERS: {
           actions: [
             assign({
-              filters: ({ event }) => ({ start: event.start, end: event.end }),
+              filters: ({ event }) => ({
+                start: event.start,
+                end: event.end,
+              }),
             }),
-            ({ event }) => writeFiltersToUrl({ start: event.start, end: event.end }),
+
+            ({ event }) =>
+              writeFiltersToUrl({
+                start: event.start,
+                end: event.end,
+              }),
           ],
+
           target: "listLoading",
         },
 
-        // ✅ Back/forward or manual URL change -> fetch list
         URL_CHANGED: {
           actions: assign({
-            filters: ({ event }) => ({ start: event.start, end: event.end }),
+            filters: ({ event }) => ({
+              start: event.start,
+              end: event.end,
+            }),
           }),
+
           target: "listLoading",
         },
 
@@ -173,17 +225,24 @@ const pomodoroMachine = setup({
     running: {
       invoke: {
         src: "runTimer",
-        input: ({ context }) => ({ time: context.time }),
+
+        input: ({ context }) => ({
+          time: context.time,
+        }),
+
         onDone: {
           target: "completed",
+
           actions: assign({
             endTime: () => Date.now(),
           }),
         },
       },
+
       on: {
         RESET: {
           target: "idle",
+
           actions: assign({
             startTime: () => null,
             endTime: () => null,
@@ -195,8 +254,10 @@ const pomodoroMachine = setup({
     completed: {
       on: {
         SAVE_TASK: "saving",
+
         RESET: {
           target: "idle",
+
           actions: assign({
             startTime: () => null,
             endTime: () => null,
@@ -208,8 +269,11 @@ const pomodoroMachine = setup({
     saving: {
       invoke: {
         src: "saveTask",
+
         input: ({ context, event }) => {
-          if (event.type !== "SAVE_TASK") throw new Error("Invalid event");
+          if (event.type !== "SAVE_TASK")
+            throw new Error("Invalid event");
+
           if (context.startTime == null || context.endTime == null)
             throw new Error("Missing start/end time");
 
@@ -219,16 +283,20 @@ const pomodoroMachine = setup({
             end_time: toMysqlDatetime(context.endTime),
           };
         },
+
         onDone: {
           target: "idle",
+
           actions: [
             assign({
               startTime: () => null,
               endTime: () => null,
             }),
+
             ({ self }) => self.send({ type: "REFRESH_TASKS" }),
           ],
         },
+
         onError: {
           target: "completed",
         },
